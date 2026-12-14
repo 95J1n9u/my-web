@@ -65,6 +65,8 @@ function PhoneAuth() {
       const userDoc = {
         uid: user.uid,
         phoneNumber: user.phoneNumber,
+        role: 'user',
+        accessStatus: 'pending', // 관리자 승인 전까지 로그인 불가
         createdAt: new Date()
       };
       await setDoc(doc(db, 'users', user.uid), userDoc);

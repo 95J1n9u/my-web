@@ -30,6 +30,28 @@ service cloud.firestore {
              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'moderator'];
     }
     
+    // 관리자가 승인한 사용 기간 안인지 확인 (src/utils/access.js 와 같은 조건)
+    function hasActiveAccess() {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return u.get('role', 'user') == 'admin' ||
+             (u.get('accessStatus', 'pending') == 'approved' &&
+              u.get('accessStartAt', null) != null &&
+              u.get('accessEndAt', null) != null &&
+              request.time >= u.accessStartAt &&
+              request.time <= u.accessEndAt);
+    }
+
+    function isActiveUser() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             hasActiveAccess();
+    }
+
+    // 본인이 직접 바꿀 수 없는 필드 (권한 / 승인 / 사용 기간)
+    function protectedUserFields() {
+      return ['role', 'accessStatus', 'accessStartAt', 'accessEndAt', 'accessApprovedBy', 'accessUpdatedAt'];
+    }
+
     // 데이터 유효성 검증 함수들
     function isValidEmail(email) {
       return email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
@@ -51,13 +73,19 @@ service cloud.firestore {
       allow read: if isAuthenticated() || 
                   isPhoneDuplicateCheck();
       
-      // 생성: 인증된 사용자가 본인 계정만 생성 가능
+      // 생성: 인증된 사용자가 본인 계정만 생성 가능.
+      //       일반 사용자 권한 + 승인 대기 상태로만 만들 수 있다.
       allow create: if isAuthenticated() && 
-                    currentUserId() == userId;
+                    currentUserId() == userId &&
+                    request.resource.data.get('role', 'user') == 'user' &&
+                    request.resource.data.get('accessStatus', 'pending') == 'pending' &&
+                    !request.resource.data.keys().hasAny(['accessStartAt', 'accessEndAt', 'accessApprovedBy']);
       
-      // 수정: 본인 또는 관리자
-      allow update: if isAuthenticated() && 
-                    (currentUserId() == userId || isAdmin());
+      // 수정: 관리자는 모든 필드, 본인은 권한/승인/기간 필드를 제외한 필드만
+      allow update: if isAdmin() ||
+                    (isAuthenticated() &&
+                     currentUserId() == userId &&
+                     !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields()));
       
       // 삭제: 관리자만
       allow delete: if isAdmin();
@@ -89,8 +117,8 @@ service cloud.firestore {
         allow read: if isAuthenticated() && 
                     (currentUserId() == userId || isAdmin());
         
-        // 생성: 인증된 본인만
-        allow create: if isAuthenticated() && 
+        // 생성: 사용 기간 안의 본인만
+        allow create: if isActiveUser() && 
                       currentUserId() == userId &&
                       isValidAnalysisData(request.resource.data);
         
@@ -127,8 +155,8 @@ service cloud.firestore {
       // 리스트 읽기도 명시적으로 허용
       allow list: if true;
       
-      // 생성: 인증된 사용자만
-      allow create: if isAuthenticated() && 
+      // 생성: 사용 기간 안의 사용자만
+      allow create: if isActiveUser() && 
                     request.resource.data.authorId == currentUserId();
       
       // 수정: 작성자 본인, 관리자, 또는 조회수 증가
@@ -150,8 +178,8 @@ service cloud.firestore {
         // 읽기: 모든 사람 허용
         allow read: if true;
         
-        // 생성: 인증된 사용자만
-        allow create: if isAuthenticated() && 
+        // 생성: 사용 기간 안의 사용자만
+        allow create: if isActiveUser() && 
                       isValidCommentData(request.resource.data);
         
         // 수정: 작성자 본인 또는 관리자
