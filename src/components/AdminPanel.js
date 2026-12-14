@@ -2,6 +2,116 @@ import React, { useState, useEffect } from 'react';
 import { authService } from '../config/firebase';
 import { USER_ROLES, getRoleDisplayName, getRoleColor, PERMISSIONS } from '../utils/permissions';
 import { useAuth } from '../hooks/useAuth';
+import {
+  ACCESS_STATUS,
+  getAccessBadge,
+  formatPeriod,
+  dateInputToStart,
+  dateInputToEnd,
+  toDateInputValue,
+} from '../utils/access';
+
+// 사용 승인 / 기간 지정 모달
+const AccessModal = ({ targetUser, onClose, onSave, saving }) => {
+  const today = toDateInputValue(new Date());
+  const [startDate, setStartDate] = useState(
+    toDateInputValue(targetUser.accessStartAt) || today
+  );
+  const [endDate, setEndDate] = useState(toDateInputValue(targetUser.accessEndAt));
+
+  const applyPreset = days => {
+    const start = dateInputToStart(startDate || today);
+    const end = new Date(start);
+    end.setDate(end.getDate() + days - 1);
+    setStartDate(toDateInputValue(start));
+    setEndDate(toDateInputValue(end));
+  };
+
+  const canApprove = startDate && endDate && endDate >= startDate;
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 space-y-4">
+        <div>
+          <h3 className="text-lg font-semibold text-gray-900">사용 기간 지정</h3>
+          <p className="text-sm text-gray-600">
+            {targetUser.displayName || '이름 없음'} ({targetUser.email || targetUser.uid})
+          </p>
+          <p className="text-xs text-gray-500 mt-1">
+            현재: {getAccessBadge(targetUser).label}
+            {targetUser.accessStartAt &&
+              ` · ${formatPeriod(targetUser.accessStartAt, targetUser.accessEndAt)}`}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-sm">
+            <span className="text-gray-700">시작일</span>
+            <input
+              type="date"
+              value={startDate}
+              onChange={e => setStartDate(e.target.value)}
+              className="mt-1 block w-full rounded-md border-gray-300 text-sm"
+            />
+          </label>
+          <label className="text-sm">
+            <span className="text-gray-700">종료일 (그날 자정까지)</span>
+            <input
+              type="date"
+              value={endDate}
+              min={startDate}
+              onChange={e => setEndDate(e.target.value)}
+              className="mt-1 block w-full rounded-md border-gray-300 text-sm"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {[7, 30, 90, 365].map(days => (
+            <button
+              key={days}
+              onClick={() => applyPreset(days)}
+              className="px-2 py-1 text-xs rounded bg-gray-100 hover:bg-gray-200"
+            >
+              {days}일
+            </button>
+          ))}
+        </div>
+
+        <div className="flex justify-between gap-2 pt-2">
+          <button
+            onClick={() => onSave({ status: ACCESS_STATUS.REVOKED })}
+            disabled={saving || targetUser.accessStatus !== ACCESS_STATUS.APPROVED}
+            className="px-3 py-2 text-sm rounded-md text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-40"
+          >
+            승인 해제
+          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={onClose}
+              className="px-3 py-2 text-sm rounded-md bg-gray-100 hover:bg-gray-200"
+            >
+              취소
+            </button>
+            <button
+              onClick={() =>
+                onSave({
+                  status: ACCESS_STATUS.APPROVED,
+                  startAt: dateInputToStart(startDate),
+                  endAt: dateInputToEnd(endDate),
+                })
+              }
+              disabled={saving || !canApprove}
+              className="px-3 py-2 text-sm rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40"
+            >
+              {saving ? '저장 중…' : '승인 / 기간 저장'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const AdminPanel = ({ user }) => {
   const { isAdmin, hasPermission, userRole } = useAuth(user);
@@ -12,6 +122,9 @@ const AdminPanel = ({ user }) => {
   const [error, setError] = useState(null);
   const [selectedUser, setSelectedUser] = useState(null);
   const [showRoleModal, setShowRoleModal] = useState(false);
+  const [accessTarget, setAccessTarget] = useState(null);
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [userFilter, setUserFilter] = useState('all');
 
   // 의존성 배열을 user.role과 user.uid로 변경
   useEffect(() => {
@@ -176,6 +289,42 @@ const AIUsageStats = ({ user }) => {
     </div>
   );
 };
+  const handleAccessSave = async access => {
+    if (!accessTarget) return;
+    setSavingAccess(true);
+    try {
+      const result = await authService.updateUserAccess(user.uid, accessTarget.uid, access);
+      if (!result.success) {
+        alert('저장 실패: ' + result.error);
+        return;
+      }
+      setUsers(prev =>
+        prev.map(u =>
+          u.uid === accessTarget.uid
+            ? {
+                ...u,
+                accessStatus: access.status,
+                ...(access.status === ACCESS_STATUS.APPROVED
+                  ? { accessStartAt: access.startAt, accessEndAt: access.endAt }
+                  : {}),
+              }
+            : u
+        )
+      );
+      setAccessTarget(null);
+    } finally {
+      setSavingAccess(false);
+    }
+  };
+
+  const pendingCount = users.filter(
+    u => u.role !== 'admin' && getAccessBadge(u).label === '승인 대기'
+  ).length;
+  const visibleUsers =
+    userFilter === 'pending'
+      ? users.filter(u => u.role !== 'admin' && getAccessBadge(u).label === '승인 대기')
+      : users;
+
   const handleRoleChange = async (targetUid, newRole) => {
     try {
       console.log('Changing role for user:', targetUid, 'to:', newRole);
@@ -393,12 +542,22 @@ const AIUsageStats = ({ user }) => {
           <div className="px-6 py-4 border-b border-gray-200">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold text-gray-900">사용자 목록</h3>
+              <div className="flex items-center gap-2">
+              <select
+                value={userFilter}
+                onChange={e => setUserFilter(e.target.value)}
+                className="rounded-md border-gray-300 text-sm"
+              >
+                <option value="all">전체</option>
+                <option value="pending">승인 대기 ({pendingCount})</option>
+              </select>
               <button
                 onClick={loadData}
                 className="px-3 py-2 text-sm bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200"
               >
                 새로고침
               </button>
+              </div>
             </div>
           </div>
           
@@ -413,6 +572,9 @@ const AIUsageStats = ({ user }) => {
                     권한
                   </th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    사용 기간
+                  </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     분석 수
                   </th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
@@ -424,7 +586,7 @@ const AIUsageStats = ({ user }) => {
                 </tr>
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
-                {users.map((targetUser) => (
+                {visibleUsers.map((targetUser) => (
                   <tr key={targetUser.uid} className="hover:bg-gray-50">
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center">
@@ -458,6 +620,23 @@ const AIUsageStats = ({ user }) => {
                         {getRoleDisplayName(targetUser.role)}
                       </span>
                     </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                      {(() => {
+                        const badge = getAccessBadge(targetUser);
+                        return (
+                          <div>
+                            <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${badge.className}`}>
+                              {badge.label}
+                            </span>
+                            {targetUser.role !== 'admin' && targetUser.accessStartAt && (
+                              <div className="text-xs text-gray-500 mt-1">
+                                {formatPeriod(targetUser.accessStartAt, targetUser.accessEndAt)}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                       {targetUser.analysisCount || 0}회
                     </td>
@@ -466,15 +645,25 @@ const AIUsageStats = ({ user }) => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
                       {targetUser.uid !== user.uid && (
-                        <button
-                          onClick={() => {
-                            setSelectedUser(targetUser);
-                            setShowRoleModal(true);
-                          }}
-                          className="text-blue-600 hover:text-blue-900"
-                        >
-                          권한 변경
-                        </button>
+                        <div className="flex gap-3">
+                          {targetUser.role !== 'admin' && (
+                            <button
+                              onClick={() => setAccessTarget(targetUser)}
+                              className="text-green-700 hover:text-green-900"
+                            >
+                              사용 기간
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              setSelectedUser(targetUser);
+                              setShowRoleModal(true);
+                            }}
+                            className="text-blue-600 hover:text-blue-900"
+                          >
+                            권한 변경
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -553,6 +742,15 @@ const AIUsageStats = ({ user }) => {
   </div>
 )}
       {/* Role Change Modal */}
+      {accessTarget && (
+        <AccessModal
+          targetUser={accessTarget}
+          saving={savingAccess}
+          onClose={() => setAccessTarget(null)}
+          onSave={handleAccessSave}
+        />
+      )}
+
       {showRoleModal && selectedUser && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">

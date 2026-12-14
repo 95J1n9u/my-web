@@ -24,12 +24,16 @@ import PrivacyPolicy from './components/PrivacyPolicy';
 import PostDetail from './components/PostDetail';
 import EmergencyPhoneTest from './components/EmergencyPhoneTest'; // 🚑 긴급 테스트 컴포넌트
 import devHelper from './utils/devHelper'; // 🔥 개발용 헬퍼
+import ItemCheck from './components/ItemCheck';
+import { evaluateAccess, getAccessMessage } from './utils/access';
 
 
 
 
 function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState('item-check');
+  // 승인되지 않았거나 기간이 끝난 계정의 안내 메시지
+  const [accessNotice, setAccessNotice] = useState(null);
   const [uploadedFile, setUploadedFile] = useState(null);
   const [analysisResults, setAnalysisResults] = useState(null);
   const [comparisonResults, setComparisonResults] = useState(null);
@@ -173,6 +177,9 @@ useEffect(() => {
                 preferences: firestoreData.preferences || {},
                 createdAt: firestoreData.createdAt,
                 lastLoginAt: firestoreData.lastLoginAt,
+                accessStatus: firestoreData.accessStatus,
+                accessStartAt: firestoreData.accessStartAt,
+                accessEndAt: firestoreData.accessEndAt,
               };
 
               console.log('최종 사용자 데이터:', userData);
@@ -184,6 +191,19 @@ useEffect(() => {
           console.error('Firestore 데이터 로드 실패:', firestoreError);
           // Firestore 로드 실패해도 Firebase Auth 정보는 사용
         }
+
+        // 관리자 승인 + 사용 기간 확인. 통과하지 못하면 앱을 쓸 수 없다.
+        // (회원가입 직후 이메일 인증 화면이 Firebase 세션을 쓰므로 여기서 signOut 하지 않는다.
+        //  로그인 시도 자체는 authService.signInWith* 에서 차단된다.)
+        const access = evaluateAccess(userData);
+        if (!access.allowed) {
+          setUser(null);
+          setAnalysisRecordCount(0);
+          localStorage.removeItem('userSession');
+          setAccessNotice(getAccessMessage(access));
+          return;
+        }
+        setAccessNotice(null);
 
         setUser(userData);
 
@@ -223,6 +243,35 @@ useEffect(() => {
 
   return () => unsubscribe();
 }, []);
+
+  // 로그인 중에도 1분마다 승인 상태/사용 기간을 다시 확인한다.
+  // (기간이 끝나거나 관리자가 승인을 해제하면 자동 로그아웃)
+  useEffect(() => {
+    if (!user?.uid) return undefined;
+
+    const checkAccess = async () => {
+      try {
+        const { getDoc, doc } = await import('firebase/firestore');
+        const { db } = await import('./config/firebase');
+        if (!db) return;
+        const snapshot = await getDoc(doc(db, 'users', user.uid));
+        const access = evaluateAccess(snapshot.exists() ? snapshot.data() : {});
+        if (!access.allowed) {
+          await authService.signOut();
+          setUser(null);
+          setAnalysisRecordCount(0);
+          localStorage.removeItem('userSession');
+          setAccessNotice(getAccessMessage(access));
+        }
+      } catch (error) {
+        // 네트워크 오류 등으로 확인하지 못한 경우에는 다음 주기에 다시 확인
+        console.warn('사용 기간 확인 실패:', error);
+      }
+    };
+
+    const timer = setInterval(checkAccess, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [user?.uid]);
 
   // 알림 닫기 함수
   const dismissNotification = notificationId => {
@@ -330,6 +379,7 @@ const handleBackFromPost = () => {
     // Firebase 로그인 성공 처리
   const handleLoginSuccess = async userData => {
     console.log('로그인 성공:', userData);
+    setAccessNotice(null);
     setUser(userData);
 
     // 로그인 시 분석 기록 수 로드
@@ -902,6 +952,26 @@ const handleSignupSuccess = (userData) => {
 
         <main className="flex-1 overflow-x-hidden overflow-y-auto bg-gray-100 p-3 lg:p-6">
           <div className="max-w-7xl mx-auto">
+            {accessNotice && (
+              <div className="mb-4 flex items-start justify-between rounded-lg border border-yellow-300 bg-yellow-50 p-4 text-sm text-yellow-900">
+                <span>{accessNotice}</span>
+                <button
+                  onClick={() => setAccessNotice(null)}
+                  className="ml-4 text-yellow-700 hover:text-yellow-900"
+                  aria-label="안내 닫기"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+            {activeTab === 'item-check' && (
+              <ItemCheck
+                user={user}
+                deviceTypes={deviceTypes}
+                frameworks={frameworks}
+                defaultFramework={selectedFramework}
+              />
+            )}
             {activeTab === 'dashboard' && (
               <Dashboard
                 analysisResults={getCurrentResults()}

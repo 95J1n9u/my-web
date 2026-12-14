@@ -31,7 +31,13 @@ import {
   serverTimestamp,
   connectFirestoreEmulator,
   increment,
+  Timestamp,
 } from 'firebase/firestore';
+import {
+  ACCESS_STATUS,
+  evaluateAccess,
+  getAccessMessage,
+} from '../utils/access';
 
 // 🔥 App Check import (선택적 사용)
 import { getAppCheck, initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
@@ -261,6 +267,49 @@ export const authService = {
     }
   },
 
+  // 사용 승인 / 기간 설정 / 승인 해제 (관리자만 가능)
+  // status: 'approved' 이면 startAt, endAt(Date) 필수, 'revoked' 이면 기간은 유지
+  updateUserAccess: async (adminUid, targetUid, { status, startAt, endAt }) => {
+    try {
+      checkFirebaseServices();
+
+      const adminDoc = await getDoc(doc(db, 'users', adminUid));
+      if (!adminDoc.exists() || adminDoc.data().role !== 'admin') {
+        return { success: false, error: '관리자 권한이 필요합니다.' };
+      }
+
+      if (!Object.values(ACCESS_STATUS).includes(status)) {
+        return { success: false, error: '알 수 없는 승인 상태입니다.' };
+      }
+
+      const update = {
+        accessStatus: status,
+        accessApprovedBy: adminUid,
+        accessUpdatedAt: serverTimestamp(),
+      };
+
+      if (status === ACCESS_STATUS.APPROVED) {
+        if (!(startAt instanceof Date) || !(endAt instanceof Date)) {
+          return { success: false, error: '시작일과 종료일을 모두 지정해주세요.' };
+        }
+        if (endAt <= startAt) {
+          return { success: false, error: '종료일은 시작일보다 뒤여야 합니다.' };
+        }
+        update.accessStartAt = Timestamp.fromDate(startAt);
+        update.accessEndAt = Timestamp.fromDate(endAt);
+      }
+
+      await updateDoc(doc(db, 'users', targetUid), update);
+      return { success: true, update };
+    } catch (error) {
+      console.error('Error updating user access:', error);
+      return {
+        success: false,
+        error: getErrorMessage(error.code) || error.message,
+      };
+    }
+  },
+
   // 모든 사용자 목록 조회 (관리자만 가능)
   getAllUsers: async (adminUid, limitCount = 50) => {
     try {
@@ -302,6 +351,9 @@ export const authService = {
           analysisCount: userData.analysisCount || 0,
           photoURL: userData.photoURL,
           provider: userData.provider,
+          accessStatus: userData.accessStatus || ACCESS_STATUS.PENDING,
+          accessStartAt: userData.accessStartAt || null,
+          accessEndAt: userData.accessEndAt || null,
         });
       });
 
@@ -455,6 +507,7 @@ export const authService = {
         email: user.email,
         displayName: displayName,
         role: 'user',
+        accessStatus: ACCESS_STATUS.PENDING,
         emailVerified: false,
         createdAt: serverTimestamp(),
         lastLoginAt: serverTimestamp(),
@@ -565,6 +618,7 @@ export const authService = {
           email: user.email,
           displayName: user.displayName || '사용자',
           role: 'user',
+          accessStatus: ACCESS_STATUS.PENDING,
           createdAt: serverTimestamp(),
           lastLoginAt: serverTimestamp(),
           analysisCount: 0,
@@ -576,6 +630,17 @@ export const authService = {
         };
 
         await setDoc(userDocRef, userData);
+      }
+
+      const access = evaluateAccess(userData);
+      if (!access.allowed) {
+        await signOut(auth);
+        return {
+          success: false,
+          accessDenied: true,
+          accessReason: access.reason,
+          error: getAccessMessage(access),
+        };
       }
 
       return {
@@ -1422,6 +1487,7 @@ export const authService = {
           displayName: user.displayName,
           photoURL: user.photoURL,
           role: 'user',
+          accessStatus: ACCESS_STATUS.PENDING,
           createdAt: serverTimestamp(),
           lastLoginAt: serverTimestamp(),
           analysisCount: 0,
@@ -1441,6 +1507,17 @@ export const authService = {
           lastLoginAt: serverTimestamp(),
           photoURL: user.photoURL,
         });
+      }
+
+      const access = evaluateAccess(userData);
+      if (!access.allowed) {
+        await signOut(auth);
+        return {
+          success: false,
+          accessDenied: true,
+          accessReason: access.reason,
+          error: getAccessMessage(access),
+        };
       }
 
       return {

@@ -1,4 +1,6 @@
+// 분석 엔진 주소: .env 의 REACT_APP_API_BASE_URL 로 바꿀 수 있다 (서버를 새로 배포한 경우)
 const API_BASE_URL =
+  process.env.REACT_APP_API_BASE_URL ||
   'https://kisa-network-analyzer-production.up.railway.app/api/v1';
 
 class AnalysisService {
@@ -263,6 +265,31 @@ class AnalysisService {
     throw error;
   }
 }
+
+  // 선택한 한 항목(룰)만 점검: 사용자가 붙여넣은 설정 일부를 해당 룰로만 검사한다.
+  // 반환: { status: 'failed' | 'passed' | 'skipped' | 'unknown', findings, passed, skipped, raw }
+  async checkSingleRule(deviceType, configText, framework, ruleId) {
+    const raw = await this.analyzeConfig(
+      deviceType,
+      configText,
+      framework,
+      { checkAllRules: false, specificRuleIds: [ruleId] },
+      { includePassedRules: true, includeSkippedRules: true }
+    );
+
+    const byRule = list =>
+      (Array.isArray(list) ? list : []).filter(item => item.ruleId === ruleId);
+    const findings = byRule(raw?.results?.failed);
+    const passed = byRule(raw?.results?.passed);
+    const skipped = byRule(raw?.results?.skipped);
+
+    let status = 'unknown';
+    if (findings.length > 0) status = 'failed';
+    else if (passed.length > 0) status = 'passed';
+    else if (skipped.length > 0) status = 'skipped';
+
+    return { status, findings, passed, skipped, raw };
+  }
 
   // 단일 라인 분석
   async analyzeLine(line, deviceType, framework = 'KISA', ruleIds = null) {
